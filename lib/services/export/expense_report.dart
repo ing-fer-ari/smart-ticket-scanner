@@ -255,7 +255,8 @@ class ExpenseReport {
     for (var i = sorted.length; i < minDataRows; i++) {
       row({});
     }
-    row({10: _amount(totalCents)}); // totales (fila 33 con hasta 21 comprobantes)
+    // Como en la planilla: I33 y J33 quedan en cero y K33 suma la columna "Pesos".
+    row({8: _amount(0), 9: _amount(0), 10: _amount(totalCents)}); // totales (fila 33 con hasta 21 comprobantes)
     row({0: 'firma empleado:', 2: 'Firma aprobado:', 4: 'notas: ', 8: 'total viáticos & acomodación'});
     return out;
   }

@@ -9,20 +9,33 @@ import '../../core/platform/heavy.dart';
 import '../../core/providers.dart';
 import '../../models/receipt.dart';
 import '../../services/export/expense_report.dart';
+import '../../services/export/export_service.dart';
+import '../../services/export/report_xlsx.dart';
 import '../../services/export/file_output_service.dart';
 import '../../services/export/receipts_pdf.dart';
 import '../../widgets/common.dart';
+import 'report_sheet_view.dart';
 
 /// Vista de la planilla del informe de gastos tal como se va a guardar, con controles
 /// automáticos y edición manual de celdas antes de guardarla o compartirla.
 class ReportPreviewScreen extends ConsumerStatefulWidget {
-  const ReportPreviewScreen({super.key, required this.receipts, this.from, this.to, this.includePdf = true});
+  const ReportPreviewScreen({
+    super.key,
+    required this.receipts,
+    this.from,
+    this.to,
+    this.format = ExportFormat.csv,
+    this.includePdf = true,
+  });
 
   final List<Receipt> receipts;
   final DateTime? from;
   final DateTime? to;
 
-  /// Además del CSV, guardar o compartir el PDF con las fotos de los comprobantes.
+  /// Archivo de la planilla: Excel idéntico al de la empresa o CSV con las mismas celdas.
+  final ExportFormat format;
+
+  /// Además de la planilla, guardar o compartir el PDF con las fotos de los comprobantes.
   final bool includePdf;
 
   @override
@@ -30,22 +43,20 @@ class ReportPreviewScreen extends ConsumerStatefulWidget {
 }
 
 class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
-  /// Ancho de las columnas A–L de la planilla original (en caracteres de Excel).
-  static const _excelWidths = [12.7, 12.7, 22.56, 12.7, 15.56, 10.28, 4.99, 19.85, 12.7, 11.85, 11.7, 18.14];
-  static const _rowHeight = 32.0;
-  static const _rowHeaderWidth = 40.0;
-
   late final ExpenseReport _report = ExpenseReport(ref.read(settingsProvider));
   late final List<List<String>> _original = _report.rows(widget.receipts, from: widget.from, to: widget.to);
   late List<List<String>> _rows = _copy(_original);
   late final List<ReportIssue> _issues = _report.issues(widget.receipts, from: widget.from, to: widget.to);
-  late final String _fileName = _report.fileName(widget.receipts, from: widget.from, to: widget.to);
+  late final String _csvName = _report.fileName(widget.receipts, from: widget.from, to: widget.to);
+  late final String _fileName = _xlsx ? '${_csvName.substring(0, _csvName.length - 4)}.xlsx' : _csvName;
+  bool get _xlsx => widget.format == ExportFormat.xlsx;
+  String get _mime => _xlsx ? ReportXlsx.mimeType : 'text/csv';
   final _edited = <(int, int)>{};
   bool _totalEditedByHand = false;
   bool _showIssues = true;
 
   late final List<Receipt> _sorted = ExpenseReport.sortedReceipts(widget.receipts);
-  late final String _pdfName = ReceiptsPdf.fileNameFor(_fileName);
+  late final String _pdfName = ReceiptsPdf.fileNameFor(_csvName);
   Future<List<Uint8List?>>? _images;
   Uint8List? _logo;
   Future<Uint8List>? _pdfFuture;
@@ -64,9 +75,7 @@ class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
   /// Fotos de los comprobantes en el orden de las filas (la procesada o, si falta, la original).
   Future<List<Uint8List?>> _loadImages() async {
     final storage = ref.read(imageStorageProvider);
-    try {
-      _logo = (await rootBundle.load('assets/images/altona_logo.png')).buffer.asUint8List();
-    } catch (_) {}
+    await _loadLogo();
     final out = <Uint8List?>[];
     for (final r in _sorted) {
       Uint8List? bytes;
@@ -112,17 +121,14 @@ class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
 
   static List<List<String>> _copy(List<List<String>> rows) => [for (final r in rows) List.of(r)];
 
-  Set<(int, int)> get _issueCells => {
-    for (final i in _issues)
-      if (i.row != null) (i.row!, i.col ?? 0),
-  };
-
   /// Un aviso se da por corregido cuando se editó a mano su celda.
   bool _isFixed(ReportIssue i) => i.row != null && _edited.contains((i.row!, i.col ?? 0));
 
   bool _isDataRow(int r) => r >= ExpenseReport.headerRow && r < ExpenseReport.totalRowIndex(_rows);
 
   Future<void> _editCell(int r, int c) async {
+    // Las filas de firmas que siguen a la planilla no forman parte del archivo.
+    if (r >= _rows.length) return;
     final ref0 = '${String.fromCharCode(65 + c)}${r + 1}';
     final header = _isDataRow(r) ? ' · ${ExpenseReport.headers[c]}' : '';
     final v = await textInputDialog(
@@ -162,12 +168,25 @@ class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
     _rebuildPdf();
   }
 
-  Uint8List _bytes() => _report.csv(_rows);
+  Uint8List _bytes() =>
+      _xlsx ? ReportXlsx.build(_rows, logoPng: _logo, totalByHand: _totalEditedByHand) : _report.csv(_rows);
+
+  /// Bytes de la planilla. El Excel lleva el logo, que se carga junto con las fotos.
+  Future<Uint8List> _fileBytes() async {
+    if (_xlsx && _logo == null) await _loadLogo();
+    return _bytes();
+  }
+
+  Future<void> _loadLogo() async {
+    try {
+      _logo = (await rootBundle.load('assets/images/altona_logo.png')).buffer.asUint8List();
+    } catch (_) {}
+  }
 
   Future<void> _save() async {
     final out = ref.read(fileOutputProvider);
     try {
-      final ok = await out.saveAs(bytes: _bytes(), fileName: _fileName, mimeType: 'text/csv');
+      final ok = await out.saveAs(bytes: await _fileBytes(), fileName: _fileName, mimeType: _mime);
       if (!mounted || !ok) return;
       if (!widget.includePdf) {
         showSnack(context, 'Archivo guardado: $_fileName');
@@ -179,7 +198,7 @@ class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
         // Safari bloquea una segunda descarga que no venga de un toque nuevo.
         final go = await confirmDialog(
           context,
-          title: 'CSV descargado',
+          title: _xlsx ? 'Excel descargado' : 'CSV descargado',
           message: 'Ahora descargá el PDF con las fotos de los comprobantes ($_pdfName).',
           confirm: 'Descargar PDF',
           cancel: 'Ahora no',
@@ -195,7 +214,7 @@ class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
 
   Future<void> _share(Rect? origin) async {
     try {
-      final files = [OutputFile(_bytes(), _fileName, 'text/csv')];
+      final files = [OutputFile(await _fileBytes(), _fileName, _mime)];
       if (widget.includePdf) {
         final (pdf, waited) = await _readyPdf();
         if (!mounted) return;
@@ -211,7 +230,9 @@ class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
         }
         files.add(OutputFile(pdf, _pdfName, 'application/pdf'));
       }
-      await ref.read(fileOutputProvider).shareAll(files, subject: _fileName.replaceAll('.csv', ''), origin: origin);
+      await ref
+          .read(fileOutputProvider)
+          .shareAll(files, subject: _csvName.substring(0, _csvName.length - 4), origin: origin);
     } catch (e) {
       if (mounted) showSnack(context, 'No se pudo compartir: $e', error: true);
     }
@@ -241,13 +262,23 @@ class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: Text(
-              'Tocá una celda para corregirla. Los cambios valen sólo para este archivo; '
+              'Tocá una celda para corregirla; con dos dedos acercás o alejás la hoja. Los cambios valen sólo para este archivo; '
               'para corregir el comprobante en sí, editalo desde Historial.'
-              '${widget.includePdf ? ' Junto con el CSV va $_pdfName, con la foto de cada ticket.' : ''}',
+              '${widget.includePdf ? ' Junto con la planilla va $_pdfName, con la foto de cada ticket.' : ''}',
               style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
             ),
           ),
-          Expanded(child: _grid(t)),
+          Expanded(
+            child: ReportSheetView(
+              rows: _rows,
+              edited: _edited,
+              issues: {
+                for (final i in _issues)
+                  if (i.row != null && !_isFixed(i)) (i.row!, i.col ?? 0),
+              },
+              onTapCell: _editCell,
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: SafeArea(
@@ -345,97 +376,6 @@ class _ReportPreviewScreenState extends ConsumerState<ReportPreviewScreen> {
               ),
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _grid(ThemeData t) {
-    final widths = [for (final w in _excelWidths) (w * 7.5).clamp(36.0, 400.0)];
-    final border = BorderSide(color: t.colorScheme.outlineVariant, width: 0.5);
-    final headBg = t.colorScheme.surfaceContainerHigh;
-    final issueCells = _issueCells;
-    final totalRow = ExpenseReport.totalRowIndex(_rows);
-
-    Widget box(double w, Widget child, {Color? bg, VoidCallback? onTap, Alignment align = Alignment.centerLeft}) {
-      return InkWell(
-        onTap: onTap,
-        child: Container(
-          width: w,
-          height: _rowHeight,
-          alignment: align,
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          decoration: BoxDecoration(
-            color: bg,
-            border: Border(right: border, bottom: border),
-          ),
-          child: child,
-        ),
-      );
-    }
-
-    final headerStyle = t.textTheme.labelMedium?.copyWith(color: t.colorScheme.onSurfaceVariant);
-    final rows = <Widget>[
-      Row(
-        children: [
-          box(_rowHeaderWidth, const SizedBox.shrink(), bg: headBg),
-          for (var c = 0; c < ExpenseReport.columnCount; c++)
-            box(
-              widths[c],
-              Text(String.fromCharCode(65 + c), style: headerStyle),
-              bg: headBg,
-              align: Alignment.center,
-            ),
-        ],
-      ),
-    ];
-    for (var r = 0; r < _rows.length; r++) {
-      final bold = r == ExpenseReport.headerRow - 1 || r == totalRow;
-      rows.add(
-        Row(
-          children: [
-            box(
-              _rowHeaderWidth,
-              Text('${r + 1}', style: headerStyle),
-              bg: headBg,
-              align: Alignment.center,
-            ),
-            for (var c = 0; c < ExpenseReport.columnCount; c++)
-              box(
-                widths[c],
-                Text(
-                  _rows[r][c],
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: t.textTheme.bodySmall?.copyWith(fontWeight: bold ? FontWeight.w700 : null),
-                ),
-                bg: _edited.contains((r, c))
-                    ? t.colorScheme.primaryContainer
-                    : issueCells.contains((r, c))
-                    ? (t.brightness == Brightness.dark ? const Color(0xFF5C4813) : const Color(0xFFFFE08A))
-                    : r == ExpenseReport.headerRow - 1
-                    ? t.colorScheme.surfaceContainer
-                    : null,
-                align: c == 10 && (_isDataRow(r) || r == totalRow) ? Alignment.centerRight : Alignment.centerLeft,
-                onTap: () => _editCell(r, c),
-              ),
-          ],
-        ),
-      );
-    }
-    return Scrollbar(
-      child: SingleChildScrollView(
-        child: Scrollbar(
-          notificationPredicate: (n) => n.depth == 0,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border(top: border, left: border),
-              ),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows),
-            ),
-          ),
-        ),
       ),
     );
   }

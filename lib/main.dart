@@ -55,18 +55,24 @@ class _StartupError extends StatelessWidget {
         body: SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Icon(Icons.error_outline, size: 48),
-              const SizedBox(height: 12),
-              const Text('No se pudo iniciar Smart Ticket', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 8),
-              const Text(
-                'No se pudo abrir el almacenamiento de datos del dispositivo. En el navegador, '
-                'revisá que no esté en modo privado y volvé a cargar la página.',
-              ),
-              const SizedBox(height: 16),
-              SelectableText(message, style: const TextStyle(fontSize: 12)),
-            ]),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.error_outline, size: 48),
+                const SizedBox(height: 12),
+                const Text(
+                  'No se pudo iniciar Smart Ticket',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'No se pudo abrir el almacenamiento de datos del dispositivo. En el navegador, '
+                  'revisá que no esté en modo privado y volvé a cargar la página.',
+                ),
+                const SizedBox(height: 16),
+                SelectableText(message, style: const TextStyle(fontSize: 12)),
+              ],
+            ),
           ),
         ),
       ),

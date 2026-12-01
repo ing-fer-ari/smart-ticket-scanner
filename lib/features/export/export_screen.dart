@@ -168,7 +168,8 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     final fmt = ref.watch(formattersProvider);
     final t = Theme.of(context);
     final enabledCols = settings.columns.where((c) => c.enabled).length;
-    final report = _format == ExportFormat.csv && settings.csvLayout == CsvLayout.expenseReport;
+    // El informe de gastos sale igual en Excel (con formato) y en CSV (mismas celdas).
+    final report = settings.csvLayout == CsvLayout.expenseReport;
     final blocked = !report && enabledCols == 0;
 
     return Scaffold(
@@ -235,7 +236,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
             onSelectionChanged: (s) => setState(() => _format = s.first),
           ),
           const SizedBox(height: 8),
-          if (_format == ExportFormat.csv) ...[
+          ...[
             SegmentedButton<CsvLayout>(
               segments: const [
                 ButtonSegment(
@@ -290,7 +291,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
               onChanged: (v) => setState(() => _includePdf = v),
             ),
           ],
-          if (_format == ExportFormat.xlsx)
+          if (_format == ExportFormat.xlsx && !report)
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Incluir hoja de resumen mensual'),
@@ -298,7 +299,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
               value: _summary,
               onChanged: (v) => setState(() => _summary = v),
             )
-          else
+          else if (_format == ExportFormat.csv)
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.info_outline),
@@ -354,8 +355,13 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                  builder: (_) =>
-                                      ReportPreviewScreen(receipts: list, from: from, to: to, includePdf: _includePdf),
+                                  builder: (_) => ReportPreviewScreen(
+                                    receipts: list,
+                                    from: from,
+                                    to: to,
+                                    format: _format,
+                                    includePdf: _includePdf,
+                                  ),
                                 ),
                               );
                             },

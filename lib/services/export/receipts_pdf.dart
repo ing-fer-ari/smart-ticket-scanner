@@ -6,6 +6,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../../models/receipt.dart';
 import 'expense_report.dart';
+import 'report_template.dart';
 
 /// PDF de comprobantes que acompaña al CSV del informe de gastos: una portada con el
 /// resumen y el índice, y una página por ticket con su foto, en el mismo orden que las
@@ -51,88 +52,10 @@ class ReceiptsPdf {
   }) async {
     final doc = pw.Document(title: _cell(rows, 1, 2), author: _cell(rows, 7, 1), creator: 'Smart Ticket');
     final logoImage = logo == null ? null : pw.MemoryImage(logo);
-    final totalRow = ExpenseReport.totalRowIndex(rows);
     final count = sortedReceipts.length;
 
-    // ------------------------------------------------------------ portada
-    String info(String label, String value) => value.trim().isEmpty ? '' : '$label: ${value.trim()}';
-    final details = [
-      info('Empleado', _cell(rows, 7, 1)),
-      info('Posición', _cell(rows, 7, 5)),
-      info('No. CUIL', _cell(rows, 7, 9)),
-      info('Department', _cell(rows, 8, 1)),
-      info('Superior', _cell(rows, 8, 5)),
-      info('No. de devolución', _cell(rows, 5, 5)),
-      info('Período', '${_cell(rows, 4, 9)} al ${_cell(rows, 5, 9)}'),
-    ].where((e) => e.isNotEmpty).toList();
-
-    final tableRows = <List<String>>[
-      for (var i = 0; i < count; i++)
-        () {
-          final r = ExpenseReport.headerRow + i;
-          return [
-            '${r + 1}',
-            _cell(rows, r, 0),
-            _cell(rows, r, 2),
-            _cell(rows, r, 7),
-            _cell(rows, r, 8),
-            _amountOf(rows, r),
-            '${i + 2}',
-          ];
-        }(),
-    ];
-
-    doc.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(36),
-        footer: _footer,
-        build: (ctx) => [
-          pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Expanded(
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text('Comprobantes', style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold)),
-                    pw.SizedBox(height: 4),
-                    pw.Text(_cell(rows, 1, 2), style: const pw.TextStyle(fontSize: 12)),
-                  ],
-                ),
-              ),
-              if (logoImage != null) pw.SizedBox(height: 36, child: pw.Image(logoImage)),
-            ],
-          ),
-          pw.SizedBox(height: 16),
-          for (final d in details) pw.Padding(padding: const pw.EdgeInsets.only(bottom: 2), child: pw.Text(d)),
-          pw.SizedBox(height: 10),
-          pw.Text(
-            '$count comprobante${count == 1 ? '' : 's'} · Total pesos: \$ ${_pretty(_cell(rows, totalRow, 10))}',
-            style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
-          ),
-          pw.SizedBox(height: 16),
-          if (tableRows.isNotEmpty)
-            pw.TableHelper.fromTextArray(
-              headers: const ['Fila', 'Fecha', 'Item', 'Observaciones', 'Moneda', 'Importe', 'Pág.'],
-              data: tableRows,
-              headerStyle: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
-              cellStyle: const pw.TextStyle(fontSize: 9),
-              headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-              cellAlignments: const {0: pw.Alignment.center, 5: pw.Alignment.centerRight, 6: pw.Alignment.center},
-              columnWidths: const {
-                0: pw.FixedColumnWidth(28),
-                1: pw.FixedColumnWidth(58),
-                2: pw.FlexColumnWidth(2),
-                3: pw.FlexColumnWidth(3),
-                4: pw.FlexColumnWidth(1.6),
-                5: pw.FixedColumnWidth(72),
-                6: pw.FixedColumnWidth(36),
-              },
-            ),
-        ],
-      ),
-    );
+    // ------------------------------------- planilla, igual que la de Excel
+    doc.addPage(sheetPage(rows, logoImage));
 
     // --------------------------------------------------- un ticket por página
     for (var i = 0; i < count; i++) {
@@ -174,6 +97,136 @@ class ReceiptsPdf {
     }
     return doc.save();
   }
+
+  /// La planilla en una hoja A4 horizontal, con los mismos márgenes, colores, bordes y logo
+  /// que el Excel de la empresa (ajustada a una página, como su configuración de impresión).
+  static pw.Page sheetPage(List<List<String>> rows, pw.ImageProvider? logo) {
+    final sheet = ReportSheet(rows);
+    final geo = SheetGeometry(sheet);
+    final format = PdfPageFormat.a4.landscape;
+    const marginX = 0.7 * 72, marginY = 0.75 * 72;
+    const pxToPt = 0.75;
+    final availW = format.width - 2 * marginX;
+    final availH = format.height - 2 * marginY;
+    final scale = [1.0, availW / (geo.width * pxToPt), availH / (geo.height * pxToPt)].reduce((a, b) => a < b ? a : b);
+    double u(double px) => px * pxToPt * scale;
+
+    PdfColor color(int argb) => PdfColor.fromInt(argb);
+    pw.BorderSide side(TSide? s) =>
+        s == null ? pw.BorderSide.none : pw.BorderSide(color: color(s.color), width: s.style == 'hair' ? 0.25 : 0.6);
+
+    final boxes = geo.boxes();
+    final children = <pw.Widget>[];
+    // Primero rellenos y textos, después los bordes para que ningún relleno los tape.
+    for (final b in boxes) {
+      final xf = sheet.xf(b.r, b.c);
+      final font = xf.fontData;
+      final text = sheet.display(b.r, b.c);
+      final amount = sheet.isAmountCell(b.r, b.c);
+      final h = switch (xf.h) {
+        HAlign.center => 0.0,
+        HAlign.right => 1.0,
+        HAlign.left => -1.0,
+        HAlign.general => amount ? 1.0 : -1.0,
+      };
+      // En el PDF el eje vertical crece hacia arriba: 1 = arriba.
+      final v = switch (xf.v) {
+        VAlign.top => 1.0,
+        VAlign.center => 0.0,
+        VAlign.bottom => -1.0,
+      };
+      // Como en Excel, el texto sin ajuste se extiende sobre las celdas vacías de la derecha.
+      final width = h < 0 && !xf.wrap ? geo.overflowWidth(b) : b.width;
+      final lineHeight = font.size * 1.25 * 96 / 72;
+      final multiLine = xf.wrap && b.height >= lineHeight * 2;
+      if (xf.fillColor != null) {
+        children.add(
+          pw.Positioned(
+            left: u(b.left),
+            top: u(b.top),
+            child: pw.Container(width: u(b.width), height: u(b.height), color: color(xf.fillColor!)),
+          ),
+        );
+      }
+      if (text.isEmpty) continue;
+      children.add(
+        pw.Positioned(
+          left: u(b.left),
+          top: u(b.top),
+          child: pw.Container(
+            width: u(width),
+            height: u(b.height),
+            padding: pw.EdgeInsets.symmetric(horizontal: u(2)),
+            alignment: pw.Alignment(h, v),
+            child: _fit(
+              multiLine,
+              pw.Text(
+                text,
+                maxLines: multiLine ? 3 : 1,
+                softWrap: multiLine,
+                textAlign: h == 0 ? pw.TextAlign.center : (h > 0 ? pw.TextAlign.right : pw.TextAlign.left),
+                style: pw.TextStyle(
+                  fontSize: font.size * scale,
+                  color: color(font.color),
+                  fontWeight: font.bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+                  fontStyle: font.italic ? pw.FontStyle.italic : pw.FontStyle.normal,
+                  decoration: font.underline ? pw.TextDecoration.underline : null,
+                  lineSpacing: 0,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    for (final b in boxes) {
+      final br = b.border;
+      if (br.left == null && br.right == null && br.top == null && br.bottom == null) continue;
+      children.add(
+        pw.Positioned(
+          left: u(b.left),
+          top: u(b.top),
+          child: pw.Container(
+            width: u(b.width),
+            height: u(b.height),
+            decoration: pw.BoxDecoration(
+              border: pw.Border(left: side(br.left), right: side(br.right), top: side(br.top), bottom: side(br.bottom)),
+            ),
+          ),
+        ),
+      );
+    }
+    if (logo != null) {
+      final l = geo.logoBox;
+      children.add(
+        pw.Positioned(
+          left: u(l.left),
+          top: u(l.top),
+          child: pw.SizedBox(
+            width: u(l.width),
+            height: u(l.height),
+            child: pw.Image(logo, fit: pw.BoxFit.contain),
+          ),
+        ),
+      );
+    }
+    return pw.Page(
+      pageFormat: format,
+      margin: const pw.EdgeInsets.symmetric(horizontal: marginX, vertical: marginY),
+      build: (ctx) => pw.Align(
+        alignment: pw.Alignment.topLeft,
+        child: pw.SizedBox(
+          width: u(geo.width),
+          height: u(geo.height),
+          child: pw.Stack(children: children),
+        ),
+      ),
+    );
+  }
+
+  /// Una línea que no entra se achica hasta caber (Excel la cortaría en pantalla, pero se lee igual).
+  static pw.Widget _fit(bool multiLine, pw.Widget text) =>
+      multiLine ? pw.ClipRect(child: text) : pw.FittedBox(fit: pw.BoxFit.scaleDown, child: text);
 
   static pw.Widget _footer(pw.Context ctx) => pw.Container(
     alignment: pw.Alignment.centerRight,
