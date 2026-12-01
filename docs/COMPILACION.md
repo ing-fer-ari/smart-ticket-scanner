@@ -148,3 +148,16 @@ flutter build web --release --no-web-resources-cdn
 * No hay recolección de datos: el OCR es local (ML Kit en el dispositivo), no se usa Internet.
 * Android: `allowBackup="false"` evita que la base y las fotos se suban a la copia en la nube de Google.
   El usuario hace sus copias con *Configuración › Crear copia de seguridad*.
+
+## Publicar la versión web en GitHub Pages
+
+La app está publicada en https://ing-fer-ari.github.io/smart-ticket-scanner/ desde la rama `gh-pages`.
+Para actualizarla:
+
+1. Copiar `lib`, `web`, `assets`, `pubspec.yaml`, `pubspec.lock` y `analysis_options.yaml` a la copia de ruta corta (`D:\dev\sts-web`).
+2. Compilar con la ruta base del sitio:
+   `flutter build web --release --no-web-resources-cdn --no-wasm-dry-run --base-href /smart-ticket-scanner/ -o D:\dev\sts-pages`
+3. En `D:\dev\sts-pages` (repositorio de la rama `gh-pages`, con un archivo `.nojekyll`): `git add -A`, `git commit` y `git push origin gh-pages`.
+
+Los datos de cada usuario quedan en su navegador; cambiar la dirección del sitio implica empezar con la app vacía
+(se pasa la información con una copia de seguridad).
