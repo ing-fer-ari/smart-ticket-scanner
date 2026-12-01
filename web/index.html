@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Smart Ticket Scanner: lectura de tickets sin conexión.">
+
+  <!-- iOS: se puede agregar a la pantalla de inicio -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Smart Ticket">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>Smart Ticket</title>
+  <link rel="manifest" href="manifest.json">
+
+  <!--
+    OCR en el navegador con Tesseract.js 5.1.1. Todos los archivos (motor, modelo de español)
+    se sirven desde esta misma app: la imagen del ticket nunca sale del dispositivo.
+  -->
+  <script src="tesseract/tesseract.min.js"></script>
+  <script>
+    (function () {
+      var base = new URL('tesseract/', document.baseURI).href;
+      var workerPromise = null;
+
+      function progress(status, value) {
+        if (typeof window.stsOcrProgress === 'function') {
+          try { window.stsOcrProgress(String(status || ''), Number(value || 0)); } catch (e) {}
+        }
+      }
+
+      function getWorker() {
+        if (!workerPromise) {
+          workerPromise = Tesseract.createWorker('spa', 1, {
+            workerPath: base + 'worker.min.js',
+            corePath: base,
+            langPath: base,
+            gzip: true,
+            workerBlobURL: false,
+            logger: function (m) { progress(m.status, m.progress); }
+          }).then(function (w) {
+            // PSM 6: un bloque de texto uniforme. Con PSM 3 o 4 se pierden renglones entre líneas punteadas (------).
+            return w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' })
+              .then(function () { return w; });
+          }).catch(function (e) { workerPromise = null; throw e; });
+        }
+        return workerPromise;
+      }
+
+      // Recibe la imagen (PNG/JPG) como Uint8Array y devuelve JSON con las líneas y sus cajas.
+      window.stsOcr = function (bytes) {
+        return getWorker().then(function (w) {
+          return w.recognize(new Blob([bytes]));
+        }).then(function (res) {
+          var lines = (res.data.lines || []).map(function (l) {
+            return {
+              text: (l.text || '').trim(),
+              conf: l.confidence,
+              x0: l.bbox.x0, y0: l.bbox.y0, x1: l.bbox.x1, y1: l.bbox.y1
+            };
+          }).filter(function (l) { return l.text.length > 0; });
+          return JSON.stringify({ lines: lines, confidence: res.data.confidence });
+        });
+      };
+
+      // Precarga el motor en segundo plano para que el primer ticket sea más rápido.
+      window.stsOcrWarmUp = function () { getWorker().catch(function () {}); };
+    })();
+  </script>
+</head>
+<body>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
